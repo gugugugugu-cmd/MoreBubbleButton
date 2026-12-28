@@ -43,20 +43,46 @@ final class LandscapeBubble {
     /** 横屏矩形的宽高比。 */
     static final float RATIO = 16f / 9f;
 
-    /**
-     * 当前是否处在「系统竖屏 + 展开的气泡是横屏应用」状态。
-     * 由 BubbleStackView.updateExpandedView 的 hook 在每次刷新前写入。
-     */
-    private static volatile boolean sLandscapeBubbleActive;
-
     private LandscapeBubble() {}
 
-    static void setLandscapeBubbleActive(boolean active) {
-        sLandscapeBubbleActive = active;
+    /**
+     * 当前 BubbleStackView 的弱引用。
+     *
+     * <p>为什么要在 getMaxExpandedViewHeight 里实时判断而不是缓存：应用请求方向是
+     * 异步的（例如 GameMaker 应用在 onCreate 之后才 setRequestedOrientation），
+     * 气泡刚展开时判断结果可能是 false；等方向确定后系统不会主动再刷一次
+     * updateExpandedView。每次调用重新读一次，就没有这个时序问题。
+     */
+    private static volatile java.lang.ref.WeakReference<Object> sStackViewRef;
+
+    static void rememberStackView(Object stackView) {
+        if (stackView == null) return;
+        java.lang.ref.WeakReference<Object> ref = sStackViewRef;
+        if (ref != null && ref.get() == stackView) return;
+        sStackViewRef = new java.lang.ref.WeakReference<>(stackView);
     }
 
-    static boolean isLandscapeBubbleActive() {
-        return sLandscapeBubbleActive;
+    /**
+     * 实时判断「当前展开的气泡是否需要横屏适配」。
+     *
+     * <p>每次调用都重新读一遍（设置开关 → 系统是否竖屏 → 气泡包名 → 方向判断），
+     * 不做缓存：应用的方向可能在气泡展开后才确定，缓存会漏。
+     */
+    static boolean isLandscapeBubbleNeeded(Context ctx) {
+        try {
+            if (ctx == null) return false;
+            if (!ModuleSettings.isLandscapeBubbleEnabled(ctx)) return false;
+            if (!isSystemPortrait(ctx)) return false;
+            java.lang.ref.WeakReference<Object> ref = sStackViewRef;
+            Object stackView = ref != null ? ref.get() : null;
+            if (stackView == null) return false;
+            Object expanded = expandedBubbleOf(stackView);
+            if (expanded == null) return false;
+            String pkg = packageOfBubble(expanded);
+            return pkg != null && isLandscapeApp(ctx, pkg);
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     /** 这个包是否把启动 Activity 固定在横屏。 */
@@ -83,7 +109,54 @@ final class LandscapeBubble {
                     }
                 } catch (Throwable ignored) {}
             }
-            return info != null && isLandscapeOrientation(info.screenOrientation);
+            if (info != null && isLandscapeOrientation(info.screenOrientation)) return true;
+            // Manifest 里没写方向（常见于 GameMaker 引擎的应用，例如 Crashlands）：
+            // 方向由引擎运行时读 assets/options.ini 决定。
+            return isGameMakerLandscapeApp(ctx, pkg);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * GameMaker（YY) 引擎应用：方向不写在 Manifest，而在 assets/options.ini 里：
+     * <pre>
+     * OrientLandscape=-1      // 允许横屏
+     * OrientPortrait=0        // 不允许竖屏
+     * OrientLandscapeFlipped=-1
+     * OrientPortraitFlipped=0
+     * </pre>
+     * RunnerActivity.RestrictOrientation() 运行时读这四项，再调
+     * {@code setRequestedOrientation(SENSOR_LANDSCAPE)}。
+     *
+     * <p>Crashlands 就是这样：Manifest screenOrientation=0，但游戏是横屏的。
+     * 这里只要「允许横屏 && 不允许竖屏」就判为横屏应用。
+     */
+    static boolean isGameMakerLandscapeApp(Context ctx, String pkg) {
+        try {
+            if (ctx == null || pkg == null || pkg.isEmpty()) return false;
+            android.content.res.Resources res =
+                    ctx.getPackageManager().getResourcesForApplication(pkg);
+            if (res == null) return false;
+            java.io.InputStream in;
+            try {
+                in = res.getAssets().open("options.ini");
+            } catch (Throwable t1) {
+                in = res.getAssets().open("assets/options.ini");
+            }
+            try {
+                java.util.Properties props = new java.util.Properties();
+                props.load(in);
+                String ls = props.getProperty("OrientLandscape");
+                String pt = props.getProperty("OrientPortrait");
+                boolean allowLandscape = ls != null && !ls.trim().equals("0")
+                        && !ls.trim().isEmpty();
+                boolean allowPortrait = pt != null && !pt.trim().equals("0")
+                        && !pt.trim().isEmpty();
+                return allowLandscape && !allowPortrait;
+            } finally {
+                try { in.close(); } catch (Throwable ignored) {}
+            }
         } catch (Throwable t) {
             return false;
         }
@@ -136,7 +209,8 @@ final class LandscapeBubble {
      */
     static int capHeightForLandscapeBubble(Context ctx, int originalHeight, int contentWidth) {
         try {
-            if (!sLandscapeBubbleActive || ctx == null) return originalHeight;
+            if (ctx == null) return originalHeight;
+            if (!isLandscapeBubbleNeeded(ctx)) return originalHeight;
             if (contentWidth <= 0 || originalHeight <= 0) return originalHeight;
             int capped = Math.round(contentWidth / RATIO);
             if (capped <= 0) return originalHeight;

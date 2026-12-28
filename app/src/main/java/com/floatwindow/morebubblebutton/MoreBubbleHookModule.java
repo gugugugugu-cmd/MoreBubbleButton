@@ -35,7 +35,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam;
 public class MoreBubbleHookModule extends XposedModule {
     private static final String TAG = "MoreBubbleModule";
     /** 编译标记：日志里能直接看出跑的是哪一版 */
-    private static final String BUILD_TAG = "v1.43";
+    private static final String BUILD_TAG = "v1.48";
     private Object recentsViewInstance;
     private View bubbleButton;
     /** 第二行模式的容器（null = 跟随原按钮） */
@@ -1252,24 +1252,17 @@ public class MoreBubbleHookModule extends XposedModule {
     // 但那个矩形同时被 BubbleStackView 用来摆放 TaskView 自身，互换后气泡窗口也
     // 跟着变宽、溢出屏幕，所以没有效果。
     private void installLandscapeBubbleHooks(ClassLoader cl) {
-        // 1. 每次展开气泡刷新前，记录「当前展开的是不是横屏应用」。
+        // 1. 记住 BubbleStackView 实例。判断「是不是横屏气泡」要拿 BubbleStackView
+        //    上的 mExpandedBubble（Bubble.mPackageName），而 BubblePositioner 的
+        //    方法里没有这个引用，只能通过它反查。
+        //    真正要不要压高度在 getMaxExpandedViewHeight 的 hook 里实时判断
+        //    （见 LandscapeBubble.isLandscapeBubbleNeeded）。
         try {
             Class<?> stackCls = cl.loadClass("com.android.wm.shell.bubbles.BubbleStackView");
             hook(stackCls.getMethod("updateExpandedView", boolean.class)).intercept(chain -> {
                 try {
-                    Context ctx = sSystemUiContext;
-                    Object self = chain.getThisObject();
-                    boolean active = false;
-                    if (ctx != null) {
-                        Object expanded = LandscapeBubble.expandedBubbleOf(self);
-                        String pkg = LandscapeBubble.packageOfBubble(expanded);
-                        active = ModuleSettings.isLandscapeBubbleEnabled(ctx)
-                                && LandscapeBubble.isSystemPortrait(ctx)
-                                && pkg != null && LandscapeBubble.isLandscapeApp(ctx, pkg);
-                    }
-                    LandscapeBubble.setLandscapeBubbleActive(active);
+                    LandscapeBubble.rememberStackView(chain.getThisObject());
                 } catch (Throwable t) {
-                    LandscapeBubble.setLandscapeBubbleActive(false);
                     Log.w(TAG, "landscape bubble: updateExpandedView hook: " + t.getMessage());
                 }
                 return chain.proceed();
@@ -1295,7 +1288,6 @@ public class MoreBubbleHookModule extends XposedModule {
                 hook(getMax).intercept(chain -> {
                     Object result = chain.proceed();
                     try {
-                        if (!LandscapeBubble.isLandscapeBubbleActive()) return result;
                         if (!(result instanceof Integer)) return result;
                         int original = (Integer) result;
                         // getTaskViewContentWidth 的参数是 isStackOnLeft，而
