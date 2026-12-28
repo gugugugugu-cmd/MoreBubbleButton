@@ -21,6 +21,8 @@ public class ModuleSettings {
     public static final String KEY_POS_Y = "pos_y"; // 0-100，50=居中
     /** 允许手势应用（GestureEVO）通过广播把应用送进气泡小窗 */
     public static final String KEY_EXTERNAL_TRIGGER_ENABLED = "external_trigger_enabled";
+    /** 横屏适配：气泡内是横屏应用时，把气泡窗口比例和方向判断按横屏排版 */
+    public static final String KEY_LANDSCAPE_BUBBLE_ENABLED = "landscape_bubble_enabled";
     private static final Uri SETTINGS_URI = SettingsProvider.CONTENT_URI;
     private static final long REMOTE_CACHE_MS = 250L;
     private static volatile long sRemoteCacheAt;
@@ -142,6 +144,14 @@ public class ModuleSettings {
     }
     public static void setExternalTriggerEnabled(Context ctx, boolean v) {
         getPrefs(ctx).edit().putBoolean(KEY_EXTERNAL_TRIGGER_ENABLED, v).apply();
+    }
+
+    /** 横屏气泡适配开关（默认开） */
+    public static boolean isLandscapeBubbleEnabled(Context ctx) {
+        return getBoolean(ctx, KEY_LANDSCAPE_BUBBLE_ENABLED, true);
+    }
+    public static void setLandscapeBubbleEnabled(Context ctx, boolean v) {
+        getPrefs(ctx).edit().putBoolean(KEY_LANDSCAPE_BUBBLE_ENABLED, v).apply();
     }
 
 }

@@ -23,6 +23,7 @@ fun SettingsScreen() {
     var actionBarEnabled by remember { mutableStateOf(ModuleSettings.isActionBarEnabled(ctx)) }
     var systemUiBubbleEnabled by remember { mutableStateOf(ModuleSettings.isSystemUiBubbleEnabled(ctx)) }
     var broadcastEnabled by remember { mutableStateOf(ModuleSettings.isBubbleBroadcastEnabled(ctx)) }
+    var landscapeBubbleEnabled by remember { mutableStateOf(ModuleSettings.isLandscapeBubbleEnabled(ctx)) }
     var positionMode by remember { mutableIntStateOf(ModuleSettings.getPositionMode(ctx)) }
     var sliderX by remember { mutableFloatStateOf(ModuleSettings.getPosX(ctx).toFloat()) }
     var sliderY by remember { mutableFloatStateOf(ModuleSettings.getPosY(ctx).toFloat()) }
@@ -79,6 +80,16 @@ fun SettingsScreen() {
                     onCheckedChange = {
                         systemUiBubbleEnabled = it
                         ModuleSettings.setSystemUiBubbleEnabled(ctx, it)
+                    }
+                )
+                HorizontalDivider()
+                SwitchPreferenceRow(
+                    title = "横屏气泡适配",
+                    subtitle = "横屏应用放进气泡时，按横屏比例和方向排版（横屏游戏不再被裁成半屏）",
+                    checked = landscapeBubbleEnabled,
+                    onCheckedChange = {
+                        landscapeBubbleEnabled = it
+                        ModuleSettings.setLandscapeBubbleEnabled(ctx, it)
                     }
                 )
                 HorizontalDivider()

@@ -35,7 +35,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam;
 public class MoreBubbleHookModule extends XposedModule {
     private static final String TAG = "MoreBubbleModule";
     /** 编译标记：日志里能直接看出跑的是哪一版 */
-    private static final String BUILD_TAG = "v1.42";
+    private static final String BUILD_TAG = "v1.43";
     private Object recentsViewInstance;
     private View bubbleButton;
     /** 第二行模式的容器（null = 跟随原按钮） */
@@ -314,7 +314,7 @@ public class MoreBubbleHookModule extends XposedModule {
             Log.i(TAG, "Hooked BubblesManager ctor for gesture bridge");
         } catch (Throwable t) { Log.w(TAG, "Hook BubblesManager ctor: " + t.getMessage()); }
 
-        installLandscapeLaunchBounds(cl);
+        installLandscapeBubbleHooks(cl);
 
         Log.i(TAG, "All SystemUI hooks installed");
     }
@@ -1227,136 +1227,102 @@ public class MoreBubbleHookModule extends XposedModule {
         } catch (Throwable t) { Log.e(TAG, "Hook addMenuOptions: " + t.getMessage()); }
     }
 
-    // ==================== 横屏应用进竖屏气泡：交换 launch bounds ====================
+    // ==================== 横屏气泡适配（Android 17） ====================
     //
-    // TaskViewTransitions.prepareActivityOptions(options, bounds, controller) 只做三件事：
-    //   setLaunchBounds(bounds) / setLaunchWindowingMode(6) / setRemoveWithTaskOrganizer(true)
-    // 全程没有 rotation / viewport 换算。于是任务按「传入矩形的坐标系」排版：
-    // 竖屏系统里气泡窗口是 1100×1700 这样的竖条，横屏游戏撑满后就被裁成「上半部分有内容、
-    // 下半部分黑」——就是用户看到的样子。
+    // 气泡里 freeform 任务的矩形完全由 BubblePositioner 的两个数决定：
+    //   BubbleStackView.updateExpandedView()
+    //     宽 = BubbleExpandedView.getContentWidth()
+    //          → BubblePositioner.getTaskViewContentWidth()  = mScreenRect.width() - padding
+    //     高 = min(getExpandedViewHeight(), getMaxExpandedViewHeight())
+    //          → getMaxExpandedViewHeight() = mPositionRect.height() - 顶部/按钮/管理条
+    //   TaskView.surfaceChanged() 用 TaskView 的 getBoundsOnScreen() 作为任务矩形
+    //     → BubbleController$BubbleTaskViewController.setTaskBounds(controller, rect)
+    //     → TaskViewTransitions.setTaskBounds → WCT.setBounds(task, rect)
     //
-    // 这里的做法：在它执行完之后，对「目标 Activity 要求横屏 + 系统当前竖屏」的情况，
-    // 把 launch bounds 换成宽高互换的矩形（宽=原高、高=原宽），任务就按横屏排版，
-    // 再由 TaskView 的 crop 去适配窗口。设置里可以关掉。
-
-    /** 已判定过的包名 → 是否要求横屏，避免每次都查一次 ActivityInfo。 */
-    private static final Map<String, Boolean> sLandscapeApps = new ConcurrentHashMap<>();
-    private static volatile Boolean sSystemLandscape;
-
-    private void installLandscapeLaunchBounds(ClassLoader cl) {
+    // 手机竖屏时：宽 = 屏幕宽（1080），高 = 屏幕高（2400）→ 竖长条。
+    // 横屏应用（screenOrientation=landscape 的游戏/视频）被塞进去，按横屏排版、
+    // 按竖屏尺寸裁切，就成了「上半截有内容、下半截黑」。
+    //
+    // 做法：当展开的气泡是横屏应用、且系统是竖屏时，把「最大展开高度」压到
+    // 「宽度 / 16 * 9」。这样气泡高度体系（updateHeight、getExpandedViewHeight、
+    // getExpandedViewY）全部跟着变成 16:9 横矩形，而宽度仍然是系统算的屏幕宽。
+    // 气泡外壳、底部按钮、收起、展开全屏保持官方逻辑。
+    //
+    // 旧版在 TaskViewTransitions.prepareActivityOptions 的 launch bounds 上做宽高互换，
+    // 但那个矩形同时被 BubbleStackView 用来摆放 TaskView 自身，互换后气泡窗口也
+    // 跟着变宽、溢出屏幕，所以没有效果。
+    private void installLandscapeBubbleHooks(ClassLoader cl) {
+        // 1. 每次展开气泡刷新前，记录「当前展开的是不是横屏应用」。
         try {
-            Class<?> cls = cl.loadClass("com.android.wm.shell.taskview.TaskViewTransitions");
-            java.lang.reflect.Method target = null;
-            for (java.lang.reflect.Method m : cls.getDeclaredMethods()) {
-                if (!"prepareActivityOptions".equals(m.getName()) || m.getParameterCount() != 3) continue;
-                Class<?>[] p = m.getParameterTypes();
-                if (p[0] == android.app.ActivityOptions.class && p[1] == android.graphics.Rect.class) {
-                    target = m;
-                    break;
-                }
-            }
-            if (target == null) {
-                Log.w(TAG, "landscape launch: prepareActivityOptions(ActivityOptions,Rect,*) not found");
-                return;
-            }
-            hook(target).intercept(chain -> {
-                Object result = chain.proceed();
+            Class<?> stackCls = cl.loadClass("com.android.wm.shell.bubbles.BubbleStackView");
+            hook(stackCls.getMethod("updateExpandedView", boolean.class)).intercept(chain -> {
                 try {
-                    Object options = chain.getArg(0);
-                    Object boundsObj = chain.getArg(1);
-                    Object controller = chain.getArg(2);
-                    if (options instanceof android.app.ActivityOptions
-                            && boundsObj instanceof android.graphics.Rect
-                            && controller != null) {
-                        swapBoundsForLandscapeApp((android.app.ActivityOptions) options,
-                                (android.graphics.Rect) boundsObj, controller);
+                    Context ctx = sSystemUiContext;
+                    Object self = chain.getThisObject();
+                    boolean active = false;
+                    if (ctx != null) {
+                        Object expanded = LandscapeBubble.expandedBubbleOf(self);
+                        String pkg = LandscapeBubble.packageOfBubble(expanded);
+                        active = ModuleSettings.isLandscapeBubbleEnabled(ctx)
+                                && LandscapeBubble.isSystemPortrait(ctx)
+                                && pkg != null && LandscapeBubble.isLandscapeApp(ctx, pkg);
                     }
+                    LandscapeBubble.setLandscapeBubbleActive(active);
                 } catch (Throwable t) {
-                    Log.w(TAG, "landscape launch: " + t.getMessage());
+                    LandscapeBubble.setLandscapeBubbleActive(false);
+                    Log.w(TAG, "landscape bubble: updateExpandedView hook: " + t.getMessage());
                 }
-                return result;
+                return chain.proceed();
             });
-            Log.i(TAG, "landscape launch bounds hook installed");
+            Log.i(TAG, "landscape bubble: updateExpandedView hook installed");
         } catch (Throwable t) {
-            Log.w(TAG, "landscape launch hook failed: " + t.getMessage());
+            Log.w(TAG, "landscape bubble: updateExpandedView hook failed: " + t.getMessage());
         }
-    }
 
-    private static void swapBoundsForLandscapeApp(android.app.ActivityOptions options,
-            android.graphics.Rect bounds, Object controller) {
-        if (isSystemLandscape()) return;
-        String pkg = taskPackageOf(controller);
-        if (pkg == null || !isLandscapeApp(pkg)) return;
-        if (bounds.width() <= 0 || bounds.height() <= 0) return;
-        android.graphics.Rect swapped = new android.graphics.Rect(
-                bounds.left, bounds.top,
-                bounds.left + bounds.height(), bounds.top + bounds.width());
-        options.setLaunchBounds(swapped);
-        Log.i(TAG, "landscape launch: " + pkg + " bounds " + bounds.width() + "x" + bounds.height()
-                + " -> " + swapped.width() + "x" + swapped.height());
-    }
-
-    /** 从 TaskViewTaskController 里拿目标包名：mPendingInfo / mTaskInfo → baseActivity.componentName。 */
-    private static String taskPackageOf(Object controller) {
-        for (String field : new String[]{"mPendingInfo", "mTaskInfo"}) {
-            try {
-                Object info = getField(controller, field);
-                if (info == null) continue;
-                Object base = getField(info, "baseActivity");
-                if (base != null) {
-                    Object cmp = invoke(base, "getComponentName");
-                    if (cmp instanceof android.content.ComponentName) {
-                        return ((android.content.ComponentName) cmp).getPackageName();
+        // 2. 把气泡的最大展开高度压到 16:9（宽度仍然是系统算的屏幕宽）。
+        try {
+            Class<?> posCls = cl.loadClass("com.android.wm.shell.bubbles.BubblePositioner");
+            Method getMax = null;
+            Method getWidth = null;
+            for (Method m : posCls.getDeclaredMethods()) {
+                if ("getMaxExpandedViewHeight".equals(m.getName()) && m.getParameterCount() == 1) getMax = m;
+                if ("getTaskViewContentWidth".equals(m.getName()) && m.getParameterCount() == 1) getWidth = m;
+            }
+            if (getMax == null || getWidth == null) {
+                Log.w(TAG, "landscape bubble: BubblePositioner size methods not found");
+            } else {
+                final Method widthMethod = getWidth;
+                hook(getMax).intercept(chain -> {
+                    Object result = chain.proceed();
+                    try {
+                        if (!LandscapeBubble.isLandscapeBubbleActive()) return result;
+                        if (!(result instanceof Integer)) return result;
+                        int original = (Integer) result;
+                        // getTaskViewContentWidth 的参数是 isStackOnLeft，而
+                        // getMaxExpandedViewHeight 的参数是 isOverflow，两者含义不同。
+                        // 小屏（手机）下 padding 只跟 insets 有关，跟 stack 侧别无关，
+                        // 所以这里固定传 false 拿到的宽度和系统实际用的一致。
+                        Object widthResult = widthMethod.invoke(chain.getThisObject(), false);
+                        int width = widthResult instanceof Integer ? (Integer) widthResult : 0;
+                        int capped = LandscapeBubble.capHeightForLandscapeBubble(
+                                sSystemUiContext, original, width);
+                        if (capped != original) {
+                            Log.i(TAG, "landscape bubble: max height " + original + " -> " + capped
+                                    + " (width " + width + ")");
+                        }
+                        return capped;
+                    } catch (Throwable t) {
+                        Log.w(TAG, "landscape bubble: getMaxExpandedViewHeight hook: " + t.getMessage());
+                        return result;
                     }
-                    Object pkgName = invoke(base, "getPackageName");
-                    if (pkgName instanceof String) return (String) pkgName;
-                }
-            } catch (Throwable ignored) {}
-        }
-        return null;
-    }
-
-    /** 目标应用是否把 Activity 固定在横屏（screenOrientation=landscape/sensorLandscape…）。 */
-    private static boolean isLandscapeApp(String pkg) {
-        String packageName = pkg;
-        android.content.pm.ActivityInfo info = null;
-        Boolean cached = sLandscapeApps.get(packageName);
-        if (cached != null) return cached;
-        try {
-            android.content.Context sysui = currentSystemUiContext();
-            if (sysui == null) return false;
-            android.content.pm.PackageManager pm = sysui.getPackageManager();
-            android.content.Intent launch = pm.getLaunchIntentForPackage(packageName);
-            if (launch == null) return false;
-            info = pm.getActivityInfo(launch.getComponent(), 0);
-            int o = info.screenOrientation;
-            boolean landscape = o == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                    || o == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                    || o == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
-                    || o == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE;
-            sLandscapeApps.put(packageName, landscape);
-            return landscape;
+                });
+                Log.i(TAG, "landscape bubble: getMaxExpandedViewHeight hook installed");
+            }
         } catch (Throwable t) {
-            sLandscapeApps.put(packageName, false);
-            return false;
+            Log.w(TAG, "landscape bubble: getMaxExpandedViewHeight hook failed: " + t.getMessage());
         }
     }
 
-    private static android.content.Context currentSystemUiContext() {
-        return sSystemUiContext;
-    }
-
-    /** 系统当前是否横屏。 */
-    private static boolean isSystemLandscape() {
-        android.content.Context ctx = sSystemUiContext;
-        if (ctx == null) return false;
-        try {
-            return ctx.getResources().getConfiguration().orientation
-                    == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
-        } catch (Throwable t) {
-            return false;
-        }
-    }
 
     // ==================== 操作栏按钮 ====================
 
