@@ -35,7 +35,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam;
 public class MoreBubbleHookModule extends XposedModule {
     private static final String TAG = "MoreBubbleModule";
     /** 编译标记：日志里能直接看出跑的是哪一版 */
-    private static final String BUILD_TAG = "v1.48";
+    private static final String BUILD_TAG = "v1.54";
     private Object recentsViewInstance;
     private View bubbleButton;
     /** 第二行模式的容器（null = 跟随原按钮） */
@@ -1225,6 +1225,14 @@ public class MoreBubbleHookModule extends XposedModule {
                 return null;
             });
         } catch (Throwable t) { Log.e(TAG, "Hook addMenuOptions: " + t.getMessage()); }
+
+        // 底角上滑轮盘（移植自 Z-Flow2）：hook Launcher 输入流（TouchInteractionHandler.onInputEvent）
+        try {
+            com.floatwindow.morebubblebutton.radial.RadialInputHook.INSTANCE.install(this, cl);
+            Log.i(TAG, "radial input hook install requested");
+        } catch (Throwable t) {
+            Log.w(TAG, "radial input hook failed: " + t.getMessage());
+        }
     }
 
     // ==================== 横屏气泡适配（Android 17） ====================

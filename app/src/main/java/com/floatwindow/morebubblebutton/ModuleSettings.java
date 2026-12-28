@@ -23,6 +23,16 @@ public class ModuleSettings {
     public static final String KEY_EXTERNAL_TRIGGER_ENABLED = "external_trigger_enabled";
     /** 横屏适配：气泡内是横屏应用时，把气泡窗口比例和方向判断按横屏排版 */
     public static final String KEY_LANDSCAPE_BUBBLE_ENABLED = "landscape_bubble_enabled";
+    /** 底角上滑轮盘（移植自 Z-Flow2）：开关 */
+    public static final String KEY_RADIAL_GESTURE_ENABLED = "radial_gesture_enabled";
+    /** 轮盘触发区：中心点（横/纵）+ 宽/高，都是屏幕百分比；另有镜像开关 */
+    public static final String KEY_RADIAL_AREA_X = "radial_area_x";
+    public static final String KEY_RADIAL_AREA_Y = "radial_area_y";
+    public static final String KEY_RADIAL_AREA_WIDTH = "radial_area_width";
+    public static final String KEY_RADIAL_AREA_HEIGHT = "radial_area_height";
+    public static final String KEY_RADIAL_AREA_MIRROR = "radial_area_mirror";
+    /** 轮盘应用名单：每行一个 `packageName|userId`，顺序即显示顺序 */
+    public static final String KEY_RADIAL_APPS = "radial_apps";
     private static final Uri SETTINGS_URI = SettingsProvider.CONTENT_URI;
     private static final long REMOTE_CACHE_MS = 250L;
     private static volatile long sRemoteCacheAt;
@@ -78,6 +88,13 @@ public class ModuleSettings {
             try { return Integer.parseInt(remote.get(key)); } catch (Throwable ignored) {}
         }
         return getPrefs(ctx).getInt(key, defValue);
+    }
+
+    /** 字符串设置：跨进程走 SettingsProvider 的 key/value 游标，同进程走 SharedPreferences。 */
+    private static String getString(Context ctx, String key, String defValue) {
+        Map<String, String> remote = getRemoteSettings(ctx);
+        if (remote != null && remote.containsKey(key)) return remote.get(key);
+        return getPrefs(ctx).getString(key, defValue);
     }
 
     public static boolean isMenuEnabled(Context ctx) {
@@ -154,4 +171,62 @@ public class ModuleSettings {
         getPrefs(ctx).edit().putBoolean(KEY_LANDSCAPE_BUBBLE_ENABLED, v).apply();
     }
 
+    // ===== 底角上滑轮盘（移植自 Z-Flow2） =====
+
+    public static boolean isRadialGestureEnabled(Context ctx) {
+        return getBoolean(ctx, KEY_RADIAL_GESTURE_ENABLED, true);
+    }
+    public static void setRadialGestureEnabled(Context ctx, boolean v) {
+        getPrefs(ctx).edit().putBoolean(KEY_RADIAL_GESTURE_ENABLED, v).apply();
+    }
+
+    /** 触发区中心 X（屏幕百分比），默认 91（右下角）。 */
+    public static int getRadialAreaX(Context ctx) {
+        return getInt(ctx, KEY_RADIAL_AREA_X, 91);
+    }
+    public static void setRadialAreaX(Context ctx, int v) {
+        getPrefs(ctx).edit().putInt(KEY_RADIAL_AREA_X, clamp(v, 0, 100)).apply();
+    }
+
+    public static int getRadialAreaY(Context ctx) {
+        return getInt(ctx, KEY_RADIAL_AREA_Y, 95);
+    }
+    public static void setRadialAreaY(Context ctx, int v) {
+        getPrefs(ctx).edit().putInt(KEY_RADIAL_AREA_Y, clamp(v, 50, 100)).apply();
+    }
+
+    public static int getRadialAreaWidth(Context ctx) {
+        return getInt(ctx, KEY_RADIAL_AREA_WIDTH, 20);
+    }
+    public static void setRadialAreaWidth(Context ctx, int v) {
+        getPrefs(ctx).edit().putInt(KEY_RADIAL_AREA_WIDTH, clamp(v, 6, 60)).apply();
+    }
+
+    public static int getRadialAreaHeight(Context ctx) {
+        return getInt(ctx, KEY_RADIAL_AREA_HEIGHT, 12);
+    }
+    public static void setRadialAreaHeight(Context ctx, int v) {
+        getPrefs(ctx).edit().putInt(KEY_RADIAL_AREA_HEIGHT, clamp(v, 4, 40)).apply();
+    }
+
+    public static boolean getRadialAreaMirror(Context ctx) {
+        return getBoolean(ctx, KEY_RADIAL_AREA_MIRROR, true);
+    }
+    public static void setRadialAreaMirror(Context ctx, boolean v) {
+        getPrefs(ctx).edit().putBoolean(KEY_RADIAL_AREA_MIRROR, v).apply();
+    }
+
+    /** 轮盘应用名单原文：每行一个 `packageName|userId`。 */
+    public static String getRadialAppsRaw(Context ctx) {
+        return getString(ctx, KEY_RADIAL_APPS, "");
+    }
+    public static void setRadialAppsRaw(Context ctx, String raw) {
+        getPrefs(ctx).edit().putString(KEY_RADIAL_APPS, raw == null ? "" : raw).apply();
+    }
+
+    private static int clamp(int v, int low, int high) {
+        return Math.max(low, Math.min(high, v));
+    }
+
 }
+

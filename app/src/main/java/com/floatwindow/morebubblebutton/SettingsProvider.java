@@ -27,6 +27,13 @@ public class SettingsProvider extends ContentProvider {
         add(cursor, ModuleSettings.KEY_BUBBLE_BROADCAST_ENABLED, prefs.getBoolean(ModuleSettings.KEY_BUBBLE_BROADCAST_ENABLED, true));
         add(cursor, ModuleSettings.KEY_POSITION_MODE, prefs.getInt(ModuleSettings.KEY_POSITION_MODE, 0));
         add(cursor, ModuleSettings.KEY_LANDSCAPE_BUBBLE_ENABLED, prefs.getBoolean(ModuleSettings.KEY_LANDSCAPE_BUBBLE_ENABLED, true));
+        add(cursor, ModuleSettings.KEY_RADIAL_GESTURE_ENABLED, prefs.getBoolean(ModuleSettings.KEY_RADIAL_GESTURE_ENABLED, true));
+        add(cursor, ModuleSettings.KEY_RADIAL_AREA_X, prefs.getInt(ModuleSettings.KEY_RADIAL_AREA_X, 91));
+        add(cursor, ModuleSettings.KEY_RADIAL_AREA_Y, prefs.getInt(ModuleSettings.KEY_RADIAL_AREA_Y, 95));
+        add(cursor, ModuleSettings.KEY_RADIAL_AREA_WIDTH, prefs.getInt(ModuleSettings.KEY_RADIAL_AREA_WIDTH, 20));
+        add(cursor, ModuleSettings.KEY_RADIAL_AREA_HEIGHT, prefs.getInt(ModuleSettings.KEY_RADIAL_AREA_HEIGHT, 12));
+        add(cursor, ModuleSettings.KEY_RADIAL_AREA_MIRROR, prefs.getBoolean(ModuleSettings.KEY_RADIAL_AREA_MIRROR, true));
+        addString(cursor, ModuleSettings.KEY_RADIAL_APPS, prefs.getString(ModuleSettings.KEY_RADIAL_APPS, ""));
         add(cursor, ModuleSettings.KEY_POS_X, prefs.getInt(ModuleSettings.KEY_POS_X, 50));
         add(cursor, ModuleSettings.KEY_POS_Y, prefs.getInt(ModuleSettings.KEY_POS_Y, 50));
         return cursor;
@@ -38,6 +45,10 @@ public class SettingsProvider extends ContentProvider {
 
     private static void add(MatrixCursor cursor, String key, int value) {
         cursor.addRow(new Object[]{key, Integer.toString(value)});
+    }
+
+    private static void addString(MatrixCursor cursor, String key, String value) {
+        cursor.addRow(new Object[]{key, value == null ? "" : value});
     }
 
     @Override
