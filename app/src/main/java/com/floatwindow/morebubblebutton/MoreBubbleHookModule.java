@@ -35,7 +35,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam;
 public class MoreBubbleHookModule extends XposedModule {
     private static final String TAG = "MoreBubbleModule";
     /** 编译标记：日志里能直接看出跑的是哪一版 */
-    private static final String BUILD_TAG = "v1.54";
+    private static final String BUILD_TAG = "v1.55";
     private Object recentsViewInstance;
     private View bubbleButton;
     /** 第二行模式的容器（null = 跟随原按钮） */
@@ -73,9 +73,19 @@ public class MoreBubbleHookModule extends XposedModule {
     private static final Map<String, Long> sForcedBubbleKeys = new ConcurrentHashMap<>();
     private static final long FORCED_BUBBLE_GRACE_MS = 8000L;
 
-    // The right corner action uses the official Bubble -> fullscreen handoff.
-    // No Bubble -> fullscreen transition is submitted, so SystemUI never rebuilds
-    // the edge bubble and its adjacent plus as a side effect.
+    // 全屏转换期间屏蔽 overflow 加号的状态标志（不是时间窗）。
+    //
+    // 官方时序：展开时加号可见；收起动画期间图标列滑回贴边位置，加号仍保持可见，
+    // updateOverflowVisibility 只在收起动画结束的回调里才把它置 GONE。正常收起时
+    // 旁边有应用图标不显眼；全屏转换时应用图标被移除，只剩加号在贴边闪现约 1 秒。
+    // 旧的时间窗方案 hook 的是 updateOverflow/getIconView 等调用方，等它们被调用时
+    // 闪现已经发生，所以无效。
+    //
+    // 现在的做法：提交全屏转换前同步隐藏加号，并置此标志；hook
+    // BubbleOverflow.setVisible 这一唯一可见性入口，标志期间 VISIBLE 写入一律改
+    // GONE；下次 setExpanded(true) 时清标志，官方 animateExpansion 随即调用
+    // updateOverflowVisibility 把加号恢复，标题栏加号功能不受影响。
+    private static volatile boolean sSuppressOverflowPlus;
 
     private void hookSystemUi(ClassLoader cl) {
         Log.i(TAG, "Hooking SystemUI...");
@@ -291,6 +301,45 @@ public class MoreBubbleHookModule extends XposedModule {
             });
             Log.i(TAG, "Hooked BubbleExpandedView.updateManageButtonIfExists (corner buttons) OK");
         } catch (Throwable t) { Log.e(TAG, "Hook manage button: " + t.getMessage()); }
+
+        // 8. 全屏转换期间屏蔽 overflow 加号：堵在 setVisible 这一唯一入口上。
+        //    标志由 expandBubbleFullscreen 在提交转换前置位、同步隐藏加号；
+        //    这里只负责拦截转换中途任何把加号重新置为 VISIBLE 的写入。
+        //    setExpanded(true) 时清标志，官方 animateExpansion 内的
+        //    updateOverflowVisibility 随即恢复加号，平时功能完整保留。
+        try {
+            Class<?> overflowCls = cl.loadClass("com.android.wm.shell.bubbles.BubbleOverflow");
+            Method setVisible = findMethodSystemUi(overflowCls, "setVisible", int.class);
+            if (setVisible != null) {
+                hook(setVisible).intercept(chain -> {
+                    Object arg = chain.getArg(0);
+                    if (sSuppressOverflowPlus && arg instanceof Integer
+                            && (Integer) arg == View.VISIBLE) {
+                        xlog("overflow plus: VISIBLE write suppressed during fullscreen conversion");
+                        return chain.proceed(new Object[]{View.GONE});
+                    }
+                    return chain.proceed();
+                });
+                Log.i(TAG, "Hooked BubbleOverflow.setVisible (suppress plus during fullscreen) OK");
+            } else {
+                Log.w(TAG, "BubbleOverflow.setVisible(int) not found");
+            }
+
+            Class<?> stackCls = cl.loadClass("com.android.wm.shell.bubbles.BubbleStackView");
+            Method setExpanded = findMethodSystemUi(stackCls, "setExpanded", boolean.class);
+            if (setExpanded != null) {
+                hook(setExpanded).intercept(chain -> {
+                    if (Boolean.TRUE.equals(chain.getArg(0)) && sSuppressOverflowPlus) {
+                        sSuppressOverflowPlus = false;
+                        xlog("overflow plus: suppression cleared on setExpanded(true)");
+                    }
+                    return chain.proceed();
+                });
+                Log.i(TAG, "Hooked BubbleStackView.setExpanded (clear plus suppression) OK");
+            } else {
+                Log.w(TAG, "BubbleStackView.setExpanded(boolean) not found");
+            }
+        } catch (Throwable t) { Log.w(TAG, "Hook overflow plus suppression: " + t.getMessage()); }
 
         // 外部调用入口：BubblesManager 一创建就把广播接收器挂上去。
         // 只有拿到 manager 实例才能调用 BubbleController.expandStackAndSelectAppBubble；
@@ -1103,8 +1152,32 @@ public class MoreBubbleHookModule extends XposedModule {
         }
     }
 
+    /**
+     * 同步设置 overflow 加号可见性。优先走 BubbleOverflow.setVisible（官方唯一入口），
+     * 找不到时退回直接改 overflowBtn。返回是否成功。
+     */
+    private static boolean setOverflowPlusVisible(Object overflow, int visibility) {
+        if (overflow == null) return false;
+        try {
+            Method setVisible = findMethodSystemUi(overflow.getClass(), "setVisible", int.class);
+            if (setVisible != null) {
+                setVisible.invoke(overflow, visibility);
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        try {
+            Object btn = getField(overflow, "overflowBtn");
+            if (btn instanceof View) {
+                ((View) btn).setVisibility(visibility);
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
     /** Official Bubble -> fullscreen handoff, preserving the current task/page. */
     private static void expandBubbleFullscreen(Object expandedView) {
+        Object overflow = null;
         try {
             Object bubble = getField(expandedView, "mBubble");
             Object bubbleTaskView = bubble != null ? getField(bubble, "mBubbleTaskView") : null;
@@ -1117,9 +1190,26 @@ public class MoreBubbleHookModule extends XposedModule {
             Method move = findMethod(controller.getClass(),
                     "moveTaskViewToFullscreen", taskController.getClass());
             if (move == null) throw new NoSuchMethodException("moveTaskViewToFullscreen");
+
+            // 提交转换前同步隐藏 overflow 加号：官方要等收起动画结束才隐藏它，
+            // 动画期间它会随图标列滑到贴边位置闪现。先置标志再隐藏，
+            // setVisible hook 会拦下转换中途任何 VISIBLE 写入；
+            // 下次 setExpanded(true) 时清标志、官方自动恢复加号。
+            Object stackView = getField(expandedView, "mStackView");
+            overflow = stackView != null ? getField(stackView, "mBubbleOverflow") : null;
+            sSuppressOverflowPlus = true;
+            boolean hidden = setOverflowPlusVisible(overflow, View.GONE);
+            xlog("overflow plus: hidden before fullscreen submit=" + hidden);
+
             move.invoke(controller, taskController);
             Log.i(TAG, "corner action: official fullscreen handoff submitted");
         } catch (Throwable t) {
+            // 提交失败：清标志并恢复加号，不能让它在展开状态下无故消失。
+            if (sSuppressOverflowPlus) {
+                sSuppressOverflowPlus = false;
+                setOverflowPlusVisible(overflow, View.VISIBLE);
+                xlog("overflow plus: suppression cleared after failed fullscreen submit");
+            }
             Log.i(TAG, "corner action: official fullscreen handoff failed: " + t.getMessage(), t);
         }
     }
